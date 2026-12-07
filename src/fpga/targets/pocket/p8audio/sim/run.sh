@@ -10,10 +10,9 @@ P=${P8P:?set P8P to a pico8pocket checkout}
 FILTERS=${FILTERS:-212}; HWREVERB=${HWREVERB:-0}; FRAMES=${FRAMES:-2400}; CONSUME=${CONSUME:-1}
 [[ -f ../AudioVexii.v ]] || ../generate_cpu.sh
 mkdir -p build
-X="riscv64-unknown-elf-gcc -march=rv32imc_zicsr -mabi=ilp32 -ffreestanding -fno-builtin -nostdlib -O2 -w -I../fw/include -I$P/include"
-$X -T ../fw/link.ld ../fw/crt0.S $P/src/coproc/firmware.c ../fw/libc.c $P/src/runtime/audio.c -lgcc -o build/fw.elf
-riscv64-unknown-elf-objcopy -O binary build/fw.elf build/fw.bin
-riscv64-unknown-elf-size build/fw.elf | tail -1
+# The firmware exactly as the app embeds it (pico8pocket src/coproc/build.sh).
+"$P/src/coproc/build.sh" riscv64-unknown-elf-gcc "$PWD/build" "$P"
+cp build/coproc.bin build/fw.bin
 cc -O2 -w -I$P/include -DFILTERS=$FILTERS -DHWREVERB=$HWREVERB ref.c $P/src/runtime/audio.c -o build/ref
 build/ref $FRAMES > build/ref.txt 2> build/ref.log
 STATE=$(awk '{print $3}' build/ref.log)
