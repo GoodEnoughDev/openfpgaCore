@@ -53,6 +53,79 @@ module p8audio_fifo #(parameter WIDTH = 32, parameter DEPTH_LOG2 = 9) (
     end
 endmodule
 
+module p8audio_ram (
+    // 32 KB true dual-port RAM: port A reads (instruction fetch), port B
+    // reads and writes with byte enables (loads, stores, firmware upload).
+    // An explicit altsyncram for Quartus, which does not infer this shape;
+    // a behavioral model for Verilator.  Both read with one cycle latency.
+    input  wire        clk,
+    input  wire [12:0] a_addr,
+    output wire [31:0] a_q,
+    input  wire [12:0] b_addr,
+    input  wire        b_we,
+    input  wire [3:0]  b_be,
+    input  wire [31:0] b_data,
+    output wire [31:0] b_q
+);
+`ifdef VERILATOR
+    reg [31:0] mem [0:8191];
+    reg [31:0] a_r, b_r;
+    assign a_q = a_r;
+    assign b_q = b_r;
+    always @(posedge clk) begin
+        a_r <= mem[a_addr];
+        if (b_we) begin
+            if (b_be[0]) mem[b_addr][7:0]   <= b_data[7:0];
+            if (b_be[1]) mem[b_addr][15:8]  <= b_data[15:8];
+            if (b_be[2]) mem[b_addr][23:16] <= b_data[23:16];
+            if (b_be[3]) mem[b_addr][31:24] <= b_data[31:24];
+        end
+        b_r <= mem[b_addr];
+    end
+`else
+    altsyncram #(
+        .operation_mode                     ("BIDIR_DUAL_PORT"),
+        .intended_device_family             ("Cyclone V"),
+        .ram_block_type                     ("M10K"),
+        .width_a                            (32),
+        .widthad_a                          (13),
+        .numwords_a                         (8192),
+        .width_b                            (32),
+        .widthad_b                          (13),
+        .numwords_b                         (8192),
+        .width_byteena_a                    (1),
+        .width_byteena_b                    (4),
+        .byte_size                          (8),
+        .outdata_reg_a                      ("UNREGISTERED"),
+        .outdata_reg_b                      ("UNREGISTERED"),
+        .address_reg_b                      ("CLOCK0"),
+        .indata_reg_b                       ("CLOCK0"),
+        .wrcontrol_wraddress_reg_b          ("CLOCK0"),
+        .byteena_reg_b                      ("CLOCK0"),
+        .read_during_write_mode_mixed_ports ("DONT_CARE"),
+        .read_during_write_mode_port_a      ("NEW_DATA_NO_NBE_READ"),
+        .read_during_write_mode_port_b      ("NEW_DATA_NO_NBE_READ"),
+        .power_up_uninitialized             ("FALSE"),
+        .lpm_type                           ("altsyncram")
+    ) ram (
+        .clock0     (clk),
+        .address_a  (a_addr),
+        .wren_a     (1'b0),
+        .data_a     (32'd0),
+        .q_a        (a_q),
+        .address_b  (b_addr),
+        .wren_b     (b_we),
+        .byteena_b  (b_be),
+        .data_b     (b_data),
+        .q_b        (b_q),
+        .aclr0 (1'b0), .aclr1 (1'b0), .addressstall_a (1'b0), .addressstall_b (1'b0),
+        .byteena_a (1'b1), .clock1 (1'b1), .clocken0 (1'b1), .clocken1 (1'b1),
+        .clocken2 (1'b1), .clocken3 (1'b1), .eccstatus (), .rden_a (1'b1),
+        .rden_b (1'b1)
+    );
+`endif
+endmodule
+
 module p8audio (
     input  wire        clk,
     input  wire        reset,
@@ -74,7 +147,6 @@ module p8audio (
     wire cpu_reset = reset | ~run;
 
     // ---------------- memories ----------------
-    reg [31:0] ram   [0:8191];     // 32 KB
     reg [31:0] sound [0:2047];     // 8 KB
     reg [31:0] status[0:255];
 
@@ -119,11 +191,12 @@ module p8audio (
     reg  [31:0] cycles;
     reg  [31:0] reply, replies;
 
+    wire [31:0] fetch_q;
     always @(posedge clk) begin
         f_rsp_valid <= !cpu_reset && f_cmd_valid;
         f_rsp_id    <= f_cmd_id;
-        f_rsp_word  <= ram[f_cmd_addr[14:2]];
     end
+    always @(*) f_rsp_word = fetch_q;
 
     wire l_io    = l_cmd_addr[16];
     wire l_sound = !l_io && l_cmd_addr[15];
@@ -140,16 +213,12 @@ module p8audio (
     wire [12:0] ram_addr = cpu_reset ? host_addr[14:2] : l_cmd_addr[14:2];
     wire [31:0] ram_data = cpu_reset ? host_wdata : l_cmd_data;
     wire [3:0]  ram_mask = cpu_reset ? 4'hf : l_cmd_mask;
-    reg  [31:0] ram_q, sound_q;
-    always @(posedge clk) begin
-        if (ram_we) begin
-            if (ram_mask[0]) ram[ram_addr][7:0]   <= ram_data[7:0];
-            if (ram_mask[1]) ram[ram_addr][15:8]  <= ram_data[15:8];
-            if (ram_mask[2]) ram[ram_addr][23:16] <= ram_data[23:16];
-            if (ram_mask[3]) ram[ram_addr][31:24] <= ram_data[31:24];
-        end
-        ram_q <= ram[ram_addr];
-    end
+    wire [31:0] ram_q;
+    reg  [31:0] sound_q;
+    p8audio_ram ram (
+        .clk(clk), .a_addr(f_cmd_addr[14:2]), .a_q(fetch_q),
+        .b_addr(ram_addr), .b_we(ram_we), .b_be(ram_mask), .b_data(ram_data),
+        .b_q(ram_q));
     always @(posedge clk) begin
         if (host_we && host_addr[15:13] == 3'b100)       // 0x8000-0x9fff
             sound[host_addr[12:2]] <= host_wdata;
