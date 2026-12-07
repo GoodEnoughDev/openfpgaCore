@@ -6,28 +6,49 @@
 `default_nettype none
 
 module p8audio_fifo #(parameter WIDTH = 32, parameter DEPTH_LOG2 = 9) (
+    // First-word-fall-through FIFO with a synchronous-read RAM (one M10K
+    // block or two) and a head register.  A popped head is refilled two
+    // cycles later; both users pop far less often than that.
     input  wire             clk,
     input  wire             reset,
-    input  wire             push,
+    input  wire             push,          // ignored when full
     input  wire [WIDTH-1:0] push_data,
-    input  wire             pop,
-    output wire [WIDTH-1:0] head,
-    output reg  [DEPTH_LOG2:0] count
+    input  wire             pop,           // ignored without head_valid
+    output reg  [WIDTH-1:0] head,
+    output reg              head_valid,
+    output wire [DEPTH_LOG2+1:0] used      // entries held, head included
 );
-    reg [WIDTH-1:0] mem [0:(1<<DEPTH_LOG2)-1];
+    localparam DEPTH = 1 << DEPTH_LOG2;
+    reg [WIDTH-1:0] mem [0:DEPTH-1];
+    reg [WIDTH-1:0] q;
     reg [DEPTH_LOG2-1:0] rd, wr;
-    assign head = mem[rd];
+    reg [DEPTH_LOG2:0]   stored;           // entries in mem, not yet in head
+    reg                  loading;
+    wire do_push = push && stored != DEPTH;
+    wire do_pop  = pop && head_valid;
+    assign used = stored + head_valid;
+    always @(posedge clk) begin
+        if (do_push)
+            mem[wr] <= push_data;
+        q <= mem[rd];
+    end
     always @(posedge clk) begin
         if (reset) begin
-            rd <= 0; wr <= 0; count <= 0;
+            rd <= 0; wr <= 0; stored <= 0; loading <= 1'b0; head_valid <= 1'b0;
         end else begin
-            if (push && count != (1 << DEPTH_LOG2)) begin
-                mem[wr] <= push_data;
+            if (do_push)
                 wr <= wr + 1'b1;
+            if (do_pop)
+                head_valid <= 1'b0;
+            loading <= 1'b0;
+            if (loading) begin
+                head       <= q;           // mem[rd], read with rd held
+                head_valid <= 1'b1;
+                rd         <= rd + 1'b1;
+            end else if ((!head_valid || do_pop) && stored != 0) begin
+                loading <= 1'b1;
             end
-            if (pop && count != 0)
-                rd <= rd + 1'b1;
-            count <= count + (push && count != (1 << DEPTH_LOG2)) - (pop && count != 0);
+            stored <= stored + do_push - loading;
         end
     end
 endmodule
@@ -61,18 +82,21 @@ module p8audio (
     wire        cmd_push = host_we && host_addr == 16'ha004;
     wire        cmd_pop;
     wire [31:0] cmd_head;
-    wire [9:0]  cmd_count;
+    wire        cmd_head_valid;
+    wire [10:0] cmd_used;
     p8audio_fifo #(.WIDTH(32), .DEPTH_LOG2(9)) cmd_fifo (
         .clk(clk), .reset(cpu_reset), .push(cmd_push), .push_data(host_wdata),
-        .pop(cmd_pop), .head(cmd_head), .count(cmd_count));
+        .pop(cmd_pop), .head(cmd_head), .head_valid(cmd_head_valid), .used(cmd_used));
+    // The firmware sees words only once one is at the head, so a pop that
+    // follows a nonzero count always gets data.
+    wire [10:0] cmd_ready_words = cmd_head_valid ? cmd_used : 11'd0;
 
     wire        smp_push;
     wire [15:0] smp_push_data;
-    wire [9:0]  smp_count;
+    wire [10:0] smp_used;
     p8audio_fifo #(.WIDTH(16), .DEPTH_LOG2(9)) out_fifo (
         .clk(clk), .reset(cpu_reset), .push(smp_push), .push_data(smp_push_data),
-        .pop(out_valid && out_ready), .head(out_data), .count(smp_count));
-    assign out_valid = smp_count != 0;
+        .pop(out_ready), .head(out_data), .head_valid(out_valid), .used(smp_used));
 
     // ---------------- coprocessor buses ----------------
     wire        f_cmd_valid;
@@ -140,9 +164,9 @@ module p8audio (
         l_rsp_id    <= l_cmd_id;
         l_src       <= l_io ? 2'd2 : l_sound ? 2'd1 : 2'd0;
         case (io_off[4:0])
-            5'h00: io_q <= {22'd0, 10'd512 - smp_count};
+            5'h00: io_q <= smp_used >= 11'd512 ? 32'd0 : 32'd512 - smp_used;  // free output slots
             5'h04: io_q <= cmd_head;
-            5'h08: io_q <= {22'd0, cmd_count};
+            5'h08: io_q <= {21'd0, cmd_ready_words};
             default: io_q <= cycles;
         endcase
         if (l_cmd_valid && l_io && l_cmd_write) begin
@@ -170,7 +194,7 @@ module p8audio (
         if (host_re) begin
             casez (host_addr)
                 16'ha000: host_rdata <= {31'd0, run};
-                16'ha004: host_rdata <= {22'd0, 10'd512 - cmd_count};
+                16'ha004: host_rdata <= cmd_used >= 11'd512 ? 32'd0 : 32'd512 - cmd_used;
                 16'ha008: host_rdata <= reply;
                 16'ha00c: host_rdata <= ID;
                 16'ha010: host_rdata <= replies;

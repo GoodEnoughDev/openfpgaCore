@@ -16,7 +16,7 @@ TARGET     = pocket
 FW_DIR     = ../../../firmware/os
 VEXII_DIR  = ../../vendor/vexriscv/VexiiRiscv
 # Per-variant CPU netlist (generated separately): VexiiRiscv_os25.v / _os30.v.
-VEXII_OUT  = $(VEXII_DIR)/VexiiRiscv_$(VARIANT).v
+VEXII_OUT  = $(VEXII_DIR)/VexiiRiscv_$(CPU_VARIANT).v
 TEST_DIR   = ../../test
 ROOT_DIR   = ../../../..
 RELEASE_DIR = $(ROOT_DIR)/build/pocket/Cores/ThinkElastic.openfpgaOS
@@ -44,6 +44,9 @@ override VARIANT := $(if $(filter $(STICKY_VARIANT),$(VARIANTS)),$(STICKY_VARIAN
 endif
 # Fail loudly on an unknown VARIANT (the old ifeq/else silently built os25).
 $(if $(filter $(VARIANT),$(VARIANTS)),,$(error Unknown VARIANT '$(VARIANT)' — known variants: $(VARIANTS)))
+# A variant may reuse another's CPU netlist: variants/<name>.cpu holds that
+# variant's name (p8 runs os20's CPU).  Otherwise each has its own.
+CPU_VARIANT := $(or $(strip $(shell cat variants/$(VARIANT).cpu 2>/dev/null)),$(VARIANT))
 
 # JOB names the build INSTANCE.  Defaults to the variant (so `make build
 # VARIANT=os30` → bld/os30), but a parallel seed search assigns distinct jobs
@@ -173,16 +176,16 @@ $(VEXII_OUT): $(VEXII_DIR)/../generate_vexii.sh \
               $(VEXII_DIR)/../retime_fpu_matches.pl \
               $(VEXII_DIR)/../retime_fetch_pipeline.pl \
               $(VEXII_DIR)/../optimize_os20_timing.pl \
-              $(if $(filter os30,$(VARIANT)),$(VEXII_DIR)/../factor_os30_fp_rs3.pl $(VEXII_DIR)/../factor_os30_frontend.pl $(VEXII_DIR)/../os30-rvc-pipeline.patch $(VEXII_DIR)/../factor_os30_load_forward.pl $(VEXII_DIR)/../factor_os30_control_paths.pl $(VEXII_DIR)/../factor_os30_parallel_paths.pl $(VEXII_DIR)/../factor_os30_endpoint_paths.pl) \
-              $(if $(filter os20,$(VARIANT)),$(VEXII_DIR)/../os20-lsu-dispatch.patch) \
-              $(VEXII_DIR)/../configs/$(VARIANT).cfg \
+              $(if $(filter os30,$(CPU_VARIANT)),$(VEXII_DIR)/../factor_os30_fp_rs3.pl $(VEXII_DIR)/../factor_os30_frontend.pl $(VEXII_DIR)/../os30-rvc-pipeline.patch $(VEXII_DIR)/../factor_os30_load_forward.pl $(VEXII_DIR)/../factor_os30_control_paths.pl $(VEXII_DIR)/../factor_os30_parallel_paths.pl $(VEXII_DIR)/../factor_os30_endpoint_paths.pl) \
+              $(if $(filter os20,$(CPU_VARIANT)),$(VEXII_DIR)/../os20-lsu-dispatch.patch) \
+              $(VEXII_DIR)/../configs/$(CPU_VARIANT).cfg \
               $(wildcard $(VEXII_DIR)/../patches/*.patch) \
               | $(VEXII_DIR)/build.sbt $(VEXII_DIR)/ext/SpinalHDL/build.sbt
-	@printf "$(C_HEAD)[cpu]$(C_RESET) Generating VexiiRiscv ($(VARIANT))...\n"
+	@printf "$(C_HEAD)[cpu]$(C_RESET) Generating VexiiRiscv ($(CPU_VARIANT))...\n"
 ifeq ($(USE_VEXII_CONTAINER),1)
-	@bash $(ROOT_DIR)/tools/vexii-container.sh $(VARIANT)
+	@bash $(ROOT_DIR)/tools/vexii-container.sh $(CPU_VARIANT)
 else
-	@cd $(VEXII_DIR) && bash ../generate_vexii.sh $(VARIANT)
+	@cd $(VEXII_DIR) && bash ../generate_vexii.sh $(CPU_VARIANT)
 endif
 	@printf "$(C_OK)[cpu] Done$(C_RESET)\n"
 

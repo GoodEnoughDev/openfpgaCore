@@ -316,6 +316,15 @@ module axi_periph_slave #(
     output reg  [31:0] link_reg_wdata,
     input wire  [31:0] link_reg_rdata,
 
+    // PICO-8 audio coprocessor (p8audio, 0x4B000000, 64 KB window).  Same
+    // timing as the link port: a read strobe in the cycle after the request,
+    // data captured two cycles later.  Tie p8a_reg_rdata to 0 without it.
+    output reg         p8a_reg_wr,
+    output reg         p8a_reg_rd,
+    output reg  [15:0] p8a_reg_addr,
+    output reg  [31:0] p8a_reg_wdata,
+    input wire  [31:0] p8a_reg_rdata,
+
     // Save datatable update interface (CPU -> datatable via core_top CDC)
     // save_dt_slot: 0-9 = save slots, 0xF = pre-save config/settings slot.
     output reg  [3:0]  save_dt_slot,
@@ -2186,6 +2195,7 @@ localparam [3:0] REGION_UART   = 4'd6;
 localparam [3:0] REGION_GPU    = 4'd7;
 localparam [3:0] REGION_MIXER  = 4'd8;
 localparam [3:0] REGION_HPS    = 4'd9;
+localparam [3:0] REGION_P8A    = 4'd10;
 
 reg [3:0] req_region;
 
@@ -2198,6 +2208,7 @@ wire req_is_uart   = (req_region == REGION_UART);
 wire req_is_gpu    = (req_region == REGION_GPU);
 wire req_is_mixer  = (req_region == REGION_MIXER);
 wire req_is_hps    = (req_region == REGION_HPS);
+wire req_is_p8a    = (req_region == REGION_P8A);
 
 /* HPS status block read mux (read-only; writes are ignored):
  *   0x00 HPS_STATUS    0x04 IMG0_SIZE_LO  0x08 IMG0_SIZE_HI  0x0C BOOT_LEN
@@ -2287,6 +2298,7 @@ function [3:0] decode_region;
                 8'h4C: decode_region = REGION_AUDIO;
                 8'h4D: decode_region = REGION_LINK;
                 8'h49: decode_region = REGION_HPS;
+                8'h4B: decode_region = REGION_P8A;
                 8'h4E: decode_region = REGION_CRAM0;
                 8'h4F: decode_region = REGION_UART;
                 default: decode_region = REGION_NONE;
@@ -2352,6 +2364,10 @@ always @(posedge clk or posedge reset) begin
         link_reg_rd <= 0;
         link_reg_addr <= 0;
         link_reg_wdata <= 0;
+        p8a_reg_wr <= 0;
+        p8a_reg_rd <= 0;
+        p8a_reg_addr <= 0;
+        p8a_reg_wdata <= 0;
 
         /* Mixer (0x48) state — kept in this always block so all the
          * mix_* drivers live in one process (Quartus 10028). */
@@ -2392,6 +2408,8 @@ always @(posedge clk or posedge reset) begin
         uart_tx_fifo_we <= 0;
         link_reg_wr <= 0;
         link_reg_rd <= 0;
+        p8a_reg_wr <= 0;
+        p8a_reg_rd <= 0;
         gpu_reg_wr <= 0;
         mix_voice_wr     <= 1'b0;   // one-cycle pulse
         mix_irq_clear_wr <= 1'b0;   // one-cycle pulse
@@ -2429,6 +2447,10 @@ always @(posedge clk or posedge reset) begin
                     if (ar_region == REGION_LINK) begin
                         link_reg_addr <= ar_addr[6:2];
                         link_reg_rd <= 1;
+                    end
+                    if (ar_region == REGION_P8A) begin
+                        p8a_reg_addr <= ar_addr[15:0];
+                        p8a_reg_rd <= 1;
                     end
                     if (ar_region == REGION_GPU) begin
                         gpu_reg_addr <= ar_addr[5:2];
@@ -2524,6 +2546,7 @@ always @(posedge clk or posedge reset) begin
                 REGION_GPU:    periph_rd_data_r <= gpu_reg_rdata;
                 REGION_MIXER:  periph_rd_data_r <= mixer_rdata;
                 REGION_HPS:    periph_rd_data_r <= hps_rdata;
+                REGION_P8A:    periph_rd_data_r <= p8a_reg_rdata;
                 default:       periph_rd_data_r <= 32'h0;
             endcase
             state <= S_PERIPH_RD;
@@ -2542,6 +2565,10 @@ always @(posedge clk or posedge reset) begin
                         req_addr <= periph_next_addr;
                     if (req_is_link)
                         link_reg_addr <= periph_next_addr[6:2];
+                    if (req_is_p8a) begin
+                        p8a_reg_addr <= periph_next_addr[15:0];
+                        p8a_reg_rd <= 1'b1;
+                    end
                     if (req_is_gpu)
                         gpu_reg_addr <= periph_next_addr[5:2];
                     state <= S_PERIPH_RD_WAIT;
@@ -2601,6 +2628,11 @@ always @(posedge clk or posedge reset) begin
                         link_reg_wr    <= 1'b1;
                         link_reg_addr  <= req_addr[6:2];
                         link_reg_wdata <= req_wdata;
+                    end
+                    if (req_is_p8a) begin
+                        p8a_reg_wr    <= 1'b1;
+                        p8a_reg_addr  <= req_addr[15:0];
+                        p8a_reg_wdata <= req_wdata;
                     end
                     if (req_is_uart && req_addr[3:2] == 2'b01) begin
                         uart_tx_fifo_din <= req_wdata[7:0];

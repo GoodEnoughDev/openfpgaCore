@@ -1,0 +1,9 @@
+# p8: os20 CPU and timing overrides for the PICO-8 variant (variants/p8.mk).
+# Keep these overrides local to p8; other variants use ap_core.qsf defaults.
+set_global_assignment -name PHYSICAL_SYNTHESIS_COMBO_LOGIC ON
+set_global_assignment -name PHYSICAL_SYNTHESIS_REGISTER_RETIMING ON
+set_global_assignment -name PHYSICAL_SYNTHESIS_EFFORT EXTRA
+set_global_assignment -name SDC_FILE variants/p8.sdc
+# PICO-8 audio coprocessor; AudioVexii.v comes from p8audio/generate_cpu.sh.
+set_global_assignment -name VERILOG_FILE p8audio/p8audio.v
+set_global_assignment -name VERILOG_FILE p8audio/AudioVexii.v

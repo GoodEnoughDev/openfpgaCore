@@ -1340,6 +1340,13 @@ wire [4:0]  link_reg_addr;
 wire [31:0] link_reg_wdata;
 wire [31:0] link_reg_rdata;
 
+// PICO-8 audio coprocessor MMIO (0x4B000000, INCLUDE_P8AUDIO)
+wire        p8a_reg_wr;
+wire        p8a_reg_rd;
+wire [15:0] p8a_reg_addr;
+wire [31:0] p8a_reg_wdata;
+wire [31:0] p8a_reg_rdata;
+
 // Link physical interface
 wire        link_si_i;
 wire        link_sck_i;
@@ -2837,6 +2844,11 @@ assign video_hs = vidout_hs;
         .link_reg_addr(link_reg_addr),
         .link_reg_wdata(link_reg_wdata),
         .link_reg_rdata(link_reg_rdata),
+        .p8a_reg_wr(p8a_reg_wr),
+        .p8a_reg_rd(p8a_reg_rd),
+        .p8a_reg_addr(p8a_reg_addr),
+        .p8a_reg_wdata(p8a_reg_wdata),
+        .p8a_reg_rdata(p8a_reg_rdata),
         // UART
         .uart_tx_dv(uart_tx_dv),
         .uart_tx_byte(uart_tx_byte),
@@ -3679,6 +3691,39 @@ audio_mixer audio_mixer_inst (
 // branch, so a stale register latched a constant DC pair into the
 // FIFO whenever the mixer wasn't writing (observed: 00b1/0020 stuck
 // through an entire run).
+// ─── PICO-8 audio coprocessor (INCLUDE_P8AUDIO) ─────────────────────
+// A small RV32IMC core running the PICO-8 synth (pico8pocket's
+// src/coproc/firmware.c, loaded by the main CPU over MMIO) and producing
+// 48 kHz mono frames.  One frame is added to each HW-mixer output sample,
+// so it rides the mixer's pacing; it needs INCLUDE_HW_MIXER.  The frame is
+// scaled by 1/4 like the mixer's own mix-down of a unity-volume voice.
+`ifdef INCLUDE_P8AUDIO
+`ifndef INCLUDE_HW_MIXER
+  `error "INCLUDE_P8AUDIO needs INCLUDE_HW_MIXER"
+`endif
+wire        p8a_out_valid;
+wire [15:0] p8a_out_data;
+p8audio p8audio_inst (
+    .clk        (clk_cpu),
+    .reset      (~reset_n_cpu_media),
+    .host_we    (p8a_reg_wr),
+    .host_re    (p8a_reg_rd),
+    .host_addr  (p8a_reg_addr),
+    .host_wdata (p8a_reg_wdata),
+    .host_rdata (p8a_reg_rdata),
+    .out_valid  (p8a_out_valid),
+    .out_data   (p8a_out_data),
+    .out_ready  (mixer_sample_wr)
+);
+wire signed [17:0] p8a_add = p8a_out_valid ? {{4{p8a_out_data[15]}}, p8a_out_data[15:2]} : 18'sd0;
+wire signed [17:0] p8a_l   = {{2{mixer_sample_data[31]}}, mixer_sample_data[31:16]} + p8a_add;
+wire signed [17:0] p8a_r   = {{2{mixer_sample_data[15]}}, mixer_sample_data[15:0]} + p8a_add;
+wire [15:0] p8a_mix_l = (p8a_l > 18'sd32767) ? 16'h7fff : (p8a_l < -18'sd32768) ? 16'h8000 : p8a_l[15:0];
+wire [15:0] p8a_mix_r = (p8a_r > 18'sd32767) ? 16'h7fff : (p8a_r < -18'sd32768) ? 16'h8000 : p8a_r[15:0];
+`else
+assign p8a_reg_rdata = 32'd0;
+`endif
+
 audio_output audio_out (
     .clk_sys      (clk_cpu),
     .clk_audio    (clk_core_12288),
@@ -3688,6 +3733,10 @@ audio_output audio_out (
     // SW mixer: CPU pushes finished stereo samples via AUDIO_PCM_SAMPLE.
     .sample_wr    (periph_audio_sample_wr),
     .sample_data  (periph_audio_sample_data),
+`elsif INCLUDE_P8AUDIO
+    // HW mixer output plus one PICO-8 synth frame per sample.
+    .sample_wr    (mixer_sample_wr),
+    .sample_data  ({p8a_mix_l, p8a_mix_r}),
 `else
     // HW mixer is the sole producer into audio_output.
     .sample_wr    (mixer_sample_wr),
