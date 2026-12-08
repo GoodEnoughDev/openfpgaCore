@@ -2696,7 +2696,12 @@ static long linux_dispatch(long n, long a0, long a1, long a2,
          * MiSTer's fb_direct output, where a bare TERM_FB_CTRL flip is
          * invisible (the 2026-08 black-screen trap). */
         of_video_console_reveal();
-        while (1) {}
+        /* Keep servicing the Pocket's quit handshake while halted.  Traps
+         * run with interrupts masked, so a bare spin here never reached
+         * the timer IRQ's of_check_shutdown(): CRAM0 was never handed to
+         * the bridge, no SHUTDOWN_ACK was sent, and the save slots an app
+         * wrote before exiting were dropped instead of written to SD. */
+        while (1) { of_check_shutdown(); }
         return 0;
 
     case SYS_getpid:        return 1;
